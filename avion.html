@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Aero-Engineer: Educational Master</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: linear-gradient(#1e3a8a 0%, #3b82f6 50%, #93c5fd 100%); font-family: 'Segoe UI', sans-serif; }
+        canvas { display: block; }
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; color: white; padding: 25px; box-sizing: border-box;
+        }
+        .stats { font-size: 24px; font-weight: 900; text-shadow: 2px 2px 4px rgba(0,0,0,0.5); }
+        #progress-container {
+            width: 400px; height: 16px; background: rgba(0,0,0,0.3);
+            border-radius: 20px; border: 2px solid white; overflow: hidden; margin: 10px 0;
+        }
+        #progress-bar { width: 0%; height: 100%; background: linear-gradient(90deg, #00ff88, #60efff); transition: width 0.3s; }
+        .inventory {
+            position: absolute; top: 25px; right: 25px; background: rgba(15, 23, 42, 0.8);
+            padding: 20px; border-radius: 20px; display: flex; gap: 20px; border: 2px solid rgba(255,255,255,0.2);
+        }
+        .part-slot { text-align: center; font-size: 12px; opacity: 0.2; transition: 0.8s; }
+        .part-slot.active { opacity: 1; transform: scale(1.2); color: #fbbf24; text-shadow: 0 0 15px #fbbf24; }
+        
+        #learning-msg {
+            position: absolute; bottom: 80px; left: 50%; transform: translateX(-50%);
+            background: white; color: #1e293b; padding: 25px 45px;
+            border-radius: 15px; border-left: 10px solid #fbbf24; font-size: 20px; font-weight: bold;
+            max-width: 60%; transition: opacity 0.5s; opacity: 0; pointer-events: none;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.4); z-index: 50;
+        }
+
+        .msg {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            text-align: center; background: #0f172a; padding: 50px; border-radius: 30px; 
+            display: none; border: 3px solid #38bdf8; pointer-events: auto; z-index: 100;
+        }
+        button {
+            padding: 18px 45px; font-size: 20px; cursor: pointer;
+            background: #38bdf8; border: none; border-radius: 15px; font-weight: 800;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div class="stats">ALTITUD: <span id="alt">0</span> FT</div>
+        <div id="progress-container"><div id="progress-bar"></div></div>
+        <div class="inventory">
+            <div id="p-motor" class="part-slot"><div style="font-size: 35px;">⚙️</div>MOTOR</div>
+            <div id="p-ala" class="part-slot"><div style="font-size: 35px;">✈️</div>ALAS</div>
+            <div id="p-cola" class="part-slot"><div style="font-size: 35px;">📐</div>COLA</div>
+        </div>
+    </div>
+
+    <div id="learning-msg"></div>
+
+    <div id="msg" class="msg">
+        <h1 id="status-title" style="font-size: 48px; color: white; margin: 0 0 20px 0;"></h1>
+        <p id="status-desc" style="font-size: 20px; color: #94a3b8; margin-bottom: 30px;"></p>
+        <button onclick="location.reload()">REINTENTAR</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const altEl = document.getElementById('alt');
+const msgEl = document.getElementById('msg');
+const learningEl = document.getElementById('learning-msg');
+const progressBar = document.getElementById('progress-bar');
+
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+// --- AUDIO & VOICE SYSTEM ---
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+function playSound(freq, type, duration, volume = 0.1) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    gain.gain.setValueAtTime(volume, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + duration);
+}
+
+function speak(text) {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'es-ES';
+    utterance.volume = 1.0; 
+    utterance.rate = 0.85; // Velocidad reducida para que se entienda perfecto
+    utterance.pitch = 1.0;
+    window.speechSynthesis.speak(utterance);
+}
+
+const infoPiezas = {
+    motor: "Has encontrado el MOTOR. Su función principal es transformar la energía para generar tracción y propulsar el avión a través del aire.",
+    ala: "Estas son las ALAS. Crean una diferencia de presión que genera sustentación, permitiendo que el avión se mantenga en vuelo.",
+    cola: "El conjunto de COLA sirve para dar estabilidad. Permite controlar el cabeceo y la dirección."
+};
+
+const MISSION_GOAL = 10000; // Aumentado para dar más tiempo de juego
+let distance = 0;
+let gameActive = true;
+let frame = 0;
+let kit = { motor: false, ala: false, cola: false };
+let landingMode = false;
+let isSpeaking = false;
+
+const player = {
+    x: 200, y: canvas.height / 2,
+    w: 110, h: 35, 
+    dy: 0, 
+    gravity: 0.16,
+    lift: -0.48,
+    angle: 0
+};
+
+let isPressing = false;
+let obstacles = [];
+let items = [];
+let runwayPos = canvas.width + 500;
+
+window.addEventListener('keydown', (e) => { 
+    if(audioCtx.state === 'suspended') audioCtx.resume();
+    if(e.code === 'Space' || e.code === 'ArrowUp') isPressing = true;
+});
+window.addEventListener('keyup', (e) => isPressing = false);
+window.addEventListener('mousedown', () => { if(audioCtx.state === 'suspended') audioCtx.resume(); isPressing = true; });
+window.addEventListener('mouseup', () => isPressing = false);
+
+function showLearningInfo(tipo) {
+    learningEl.innerText = infoPiezas[tipo];
+    learningEl.style.opacity = "1";
+    playSound(523, 'sine', 0.2, 0.2); 
+    speak(infoPiezas[tipo]);
+    
+    // El mensaje visual dura 8 segundos para dar tiempo a la lectura y la voz
+    setTimeout(() => { 
+        learningEl.style.opacity = "0"; 
+    }, 8000);
+}
+
+function drawPlayer() {
+    ctx.save();
+    ctx.translate(player.x, player.y);
+    ctx.rotate(player.angle * Math.PI / 180);
+
+    // Fuselaje principal
+    const grad = ctx.createLinearGradient(0, -15, 0, 15);
+    grad.addColorStop(0, '#f8fafc'); grad.addColorStop(1, '#64748b');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 55, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Alas mejoradas
+    ctx.fillStyle = '#cbd5e1';
+    ctx.beginPath();
+    ctx.moveTo(-15, 0); ctx.lineTo(-25, -45); ctx.lineTo(5, -45); ctx.lineTo(15, 0);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-15, 0); ctx.lineTo(-25, 45); ctx.lineTo(5, 45); ctx.lineTo(15, 0);
+    ctx.fill();
+
+    // Cabina
+    ctx.fillStyle = '#0ea5e9';
+    ctx.beginPath();
+    ctx.ellipse(20, -7, 18, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Hélice animada
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 3;
+    let propPos = Math.sin(frame * 2.5) * 35;
+    ctx.beginPath();
+    ctx.moveTo(55, -propPos); ctx.lineTo(55, propPos);
+    ctx.stroke();
+
+    ctx.restore();
+}
+
+function update() {
+    if (!gameActive) return;
+    frame++;
+
+    if (!landingMode) {
+        distance += 5; // Velocidad ligeramente más lenta para disfrutar el paisaje
+        progressBar.style.width = Math.min((distance / MISSION_GOAL) * 100, 100) + "%";
+        if (distance >= MISSION_GOAL) landingMode = true;
+    } else {
+        runwayPos -= 6;
+        if (runwayPos <= player.x - 50) finalize();
+    }
+
+    if (isPressing) player.dy += player.lift;
+    else player.dy += player.gravity;
+
+    player.y += player.dy;
+    player.angle += (player.dy * 3 - player.angle) * 0.1;
+    altEl.innerText = Math.max(0, Math.floor((canvas.height - player.y) * 3));
+
+    if (player.y > canvas.height - 40 || player.y < 20) {
+        if (!(landingMode && player.y > canvas.height - 90)) {
+            playSound(80, 'sawtooth', 0.8, 0.3);
+            endGame("¡CRASH!", "El avión ha impactado.");
+        }
+    }
+
+    obstacles.forEach((o, i) => {
+        o.x -= 6;
+        if (Math.hypot(player.x - o.x, player.y - o.y) < o.r + 20) {
+            playSound(120, 'square', 0.4, 0.2);
+            endGame("FALLO MOTOR", "Entraste en una zona de turbulencia severa.");
+        }
+        if (o.x < -150) obstacles.splice(i, 1);
+    });
+
+    items.forEach((it, i) => {
+        it.x -= 5;
+        it.y += Math.sin(frame * 0.04) * 1.5;
+        if (Math.hypot(player.x - it.x, player.y - it.y) < 55) {
+            kit[it.tipo] = true;
+            document.getElementById(`p-${it.tipo}`).classList.add('active');
+            showLearningInfo(it.tipo);
+            items.splice(i, 1);
+        }
+    });
+
+    // Generación de obstáculos más espaciada
+    if (frame % 100 === 0 && !landingMode) {
+        obstacles.push({ x: canvas.width + 100, y: Math.random()*canvas.height, r: Math.random()*35+25 });
+    }
+    // Generación de piezas MUCHO más espaciada (cada 8-10 segundos) para dar tiempo a la voz
+    if (frame % 550 === 0 && !landingMode) {
+        const types = ['motor', 'ala', 'cola'].filter(t => !kit[t]);
+        if(types.length) items.push({ x: canvas.width+100, y: Math.random()*(canvas.height-200)+100, tipo: types[0] });
+    }
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    // Suelo
+    ctx.fillStyle = '#14532d';
+    ctx.fillRect(0, canvas.height-40, canvas.width, 40);
+
+    if (landingMode) {
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(runwayPos, canvas.height-65, 3000, 30);
+        ctx.fillStyle = 'white';
+        for(let i=0; i<30; i++) ctx.fillRect(runwayPos + (i*160), canvas.height-52, 50, 4);
+    }
+
+    obstacles.forEach(o => {
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.beginPath(); ctx.arc(o.x, o.y, o.r, 0, Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.arc(o.x+20, o.y-10, o.r*0.7, 0, Math.PI*2); ctx.fill();
+    });
+
+    items.forEach(it => {
+        ctx.save();
+        ctx.translate(it.x, it.y);
+        ctx.fillStyle = '#fbbf24';
+        ctx.shadowBlur = 20; ctx.shadowColor = 'gold';
+        ctx.font = '40px Arial';
+        ctx.fillText(it.tipo === 'motor' ? '⚙️' : it.tipo === 'ala' ? '✈️' : '📐', -20, 15);
+        ctx.restore();
+    });
+
+    drawPlayer();
+    if (gameActive) requestAnimationFrame(() => { update(); draw(); });
+}
+
+function finalize() {
+    gameActive = false;
+    const complete = kit.motor && kit.ala && kit.cola;
+    if(complete) {
+        [440, 554, 659, 880].forEach((f, i) => setTimeout(() => playSound(f, 'sine', 0.5, 0.2), i * 200));
+        speak("¡Misión Cumplida! Has recuperado todas las piezas y aterrizado con seguridad. Eres un gran ingeniero.");
+        endGame("¡MISIÓN CUMPLIDA!", "Avión restaurado al 100%.", "#4ade80");
+    } else {
+        speak("Aterrizaje fallido. No recuperaste todas las piezas del rompecabezas.");
+        endGame("INCOMPLETO", "Te faltaron piezas clave.", "#fbbf24");
+    }
+}
+
+function endGame(title, desc, color = "#f87171") {
+    gameActive = false;
+    msgEl.style.display = 'block';
+    document.getElementById('status-title').innerText = title;
+    document.getElementById('status-title').style.color = color;
+    document.getElementById('status-desc').innerText = desc;
+}
+
+draw();
+</script>
+</body>
+</html>
